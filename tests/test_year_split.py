@@ -1,6 +1,6 @@
 """Runtime capture-year splitting, closure after sampling, and legacy behavior."""
+import csv
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,6 +64,8 @@ class YearSplitTest(unittest.TestCase):
         self.assertEqual(ds.num_queries, 1)
         self.assertIsNone(ds.year_split_summary)
         self.assertEqual(len(ds.positives_per_query[0]), 0)
+        with self.assertRaisesRegex(ValueError, 'All 1 queries .* within 25 m'):
+            TestDataset(str(db), str(queries), filter_queries_without_positives=True)
 
     def test_empty_invalid_and_duplicate_splits(self):
         with self.assertRaisesRegex(ValueError, 'absent'):
@@ -84,27 +86,53 @@ class YearSplitTest(unittest.TestCase):
             with patch.object(sys, 'argv', ['main.py', '--images_folder', str(self.all), '--query_years', '2025', *extra]):
                 with self.assertRaises(SystemExit):
                     parser.parse_arguments()
+        with patch.object(sys, 'argv', ['main.py', '--database_folder', 'db', '--queries_folder', 'q',
+                                        '--filter_queries_without_positives', '--no_labels']):
+            with self.assertRaises(SystemExit):
+                parser.parse_arguments()
 
     def test_main_pipeline_records_filtered_queries(self):
         import main
+
         class DummyModel(torch.nn.Module):
             def forward(self, x):
                 return x.mean(dim=(1, 2, 3))[:, None].repeat(1, 512)
-        arguments = ['main.py', '--images_folder', str(self.all), '--query_years', '2024', '2025',
+
+        db, queries = self.root / 'db', self.root / 'queries'
+        db.mkdir()
+        queries.mkdir()
+        for pid, east, year in self.samples:
+            filename = image_name(pid, east, year)
+            (db if year < 2024 else queries).joinpath(filename).symlink_to(self.all / filename)
+
+        arguments = ['main.py',
                      '--method', 'cosplace', '--backbone', 'ResNet18', '--descriptors_dimension', '512',
                      '--device', 'cpu', '--num_workers', '0', '--batch_size', '2',
-                     '--positive_dist_threshold', '10', '25', '--recall_values', '1', '2',
-                     '--log_dir', str(self.root / 'logs')]
-        with patch.object(sys, 'argv', arguments):
-            args = parser.parse_arguments()
-        with patch.object(main.vpr_models, 'get_model', return_value=DummyModel()):
-            main.main(args)
-        summary_path = next((self.root / 'logs').rglob('year_split_summary.json'))
-        summary = json.loads(summary_path.read_text())
-        self.assertEqual(summary['filter_threshold_m'], 10)
-        self.assertEqual(summary['retained_queries'], 1)
-        self.assertEqual(summary['filtered_queries'], 2)
-        self.assertTrue((summary_path.parent / 'filtered_queries.csv').exists())
+                     '--positive_dist_threshold', '25', '10', '--recall_values', '1', '2']
+        modes = {
+            'year_split': ['--images_folder', str(self.all), '--query_years', '2024', '2025'],
+            'query_filter': ['--database_folder', str(db), '--queries_folder', str(queries),
+                             '--filter_queries_without_positives'],
+        }
+        for mode, mode_args in modes.items():
+            with self.subTest(mode=mode):
+                log_dir = self.root / mode
+                with patch.object(sys, 'argv', [*arguments, *mode_args, '--log_dir', str(log_dir)]):
+                    args = parser.parse_arguments()
+                with patch.object(main.vpr_models, 'get_model', return_value=DummyModel()):
+                    main.main(args)
+                summary_path = next(log_dir.rglob(f'{mode}_summary.json'))
+                summary = json.loads(summary_path.read_text())
+                self.assertEqual(summary['filter_threshold_m'], 10)
+                self.assertEqual(summary['retained_queries'], 1)
+                self.assertEqual(summary['filtered_queries'], 2)
+                retained = (summary_path.parent / 'queries_images_paths.txt').read_text().splitlines()
+                self.assertEqual([Path(path).name for path in retained], [image_name('q0', 5, 2024)])
+                with (summary_path.parent / 'filtered_queries.csv').open(newline='') as stream:
+                    self.assertEqual(sorted(float(row['nearest_database_distance_m']) for row in csv.DictReader(stream)),
+                                     [20, 200])
+                self.assertRegex((summary_path.parent / 'info.log').read_text(),
+                                 r'Positive distance threshold 10 m:[^\n]*R@2: 100\.0')
 
 
 if __name__ == '__main__':

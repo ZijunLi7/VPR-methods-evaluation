@@ -36,7 +36,7 @@ python3 main.py --method=cosplace --backbone=ResNet18 --descriptors_dimension=51
 
 All other capture years become database. Queries without a positive in the actual database are filtered before feature extraction and excluded from the Recall denominator. With multiple distance thresholds, filtering uses the smallest threshold so the same retained queries have positives at every threshold. Filtering happens after optional sample limits, and never deletes prepared images. Logs include `year_split_summary.json`, `filtered_queries.csv`, and the actual database/query path lists.
 
-This mode requires labelled filenames with a `YYYYMM` timestamp and unique panorama IDs; it cannot be combined with explicit split folders or `--no_labels`. The existing two-folder mode, including St Lucia, is unchanged. See [the preprocessing guide](../VPR-datasets-downloader/README.md#taipei101-forward-view-preprocessing) for output layout and commands.
+This mode requires labelled filenames with a `YYYYMM` timestamp and unique panorama IDs. It uses `--images_folder` and `--query_years`. See [the preprocessing guide](../VPR-datasets-downloader/README.md#taipei101-forward-view-preprocessing) for output layout and commands.
 
 ## Basic use on a labelled dataset
 
@@ -66,6 +66,12 @@ You can easily change the paths for different datasets, and you can use any supp
 Note that each method has weights only for certain architectures. For example NetVLAD only has weights for VGG16 with descriptors_dimension 32768 and 4096 (with PCA).
 
 NB: make sure to use the `git clone --recursive`, otherwise some third party (like AP-GeM) models can't be used.
+
+### Evaluate queries with geographic positives
+
+Add `--filter_queries_without_positives` when running `main.py` with labelled `--database_folder` and `--queries_folder`. Each evaluated query must have at least one database image at or within `--positive_dist_threshold` (25 m by default). With multiple thresholds, the smallest sets the filter radius and all Recall values use the same retained queries. The filter runs after optional sample limits and before feature extraction. It requires UTM labels in the filenames. By default, two-folder evaluation includes all queries.
+
+The run logs include `query_filter_summary.json`, `filtered_queries.csv`, and the database and retained query path lists. To enable the same filter from Python, pass `filter_queries_without_positives=True` to `TestDataset`.
 
 
 ### Visualize predictions

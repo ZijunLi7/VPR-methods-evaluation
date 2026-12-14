@@ -61,10 +61,15 @@ def main(args):
         images_folder=args.images_folder,
         query_years=args.query_years,
         filter_dist_threshold=min(args.positive_dist_threshold),
+        filter_queries_without_positives=getattr(args, 'filter_queries_without_positives', False),
     )
     if test_ds.year_split_summary is not None:
         logger.info(f'Year split and closed-set query filtering: {test_ds.year_split_summary}')
         (log_dir / 'year_split_summary.json').write_text(json.dumps(test_ds.year_split_summary, indent=2) + '\n')
+    elif test_ds.query_filter_summary is not None:
+        logger.info(f'Query filtering: {test_ds.query_filter_summary}')
+        (log_dir / 'query_filter_summary.json').write_text(json.dumps(test_ds.query_filter_summary, indent=2) + '\n')
+    if test_ds.query_filter_summary is not None:
         with (log_dir / 'filtered_queries.csv').open('w', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=['image_path', 'nearest_database_distance_m', 'filter_threshold_m', 'reason'])
             writer.writeheader()

@@ -138,6 +138,7 @@ class TestDataset(data.Dataset):
         images_folder=None,
         query_years=None,
         filter_dist_threshold=None,
+        filter_queries_without_positives=False,
     ):
         """Dataset with images from database and queries, used for validation and test.
         Parameters
@@ -148,10 +149,17 @@ class TestDataset(data.Dataset):
         queries_folder : str, name of folder with the queries.
         positive_dist_threshold : int, distance in meters for a prediction to
             be considered a positive.
+        filter_queries_without_positives : bool, require a database positive
+            after sampling. Year splits always apply this filter.
+        filter_dist_threshold : float, radius in meters used when filtering is
+            active. Defaults to positive_dist_threshold.
         """
         super().__init__()
 
+        if filter_queries_without_positives and not use_labels:
+            raise ValueError('Filtering queries without positives requires labelled images')
         self.year_split_summary = None
+        self.query_filter_summary = None
         self.filtered_queries = []
         if images_folder is not None:
             if not query_years or not use_labels or database_folder is not None or queries_folder is not None:
@@ -195,26 +203,11 @@ class TestDataset(data.Dataset):
             self._positives_knn.fit(self.database_utms)
             self._positives_cache = {}
             self.positive_dist_threshold = positive_dist_threshold
-            if images_folder is not None:
+            if images_folder is not None or filter_queries_without_positives:
                 radius = positive_dist_threshold if filter_dist_threshold is None else filter_dist_threshold
-                if not 0 < radius <= positive_dist_threshold:
-                    raise ValueError('Filter distance must be positive and no larger than the evaluation radius')
-                mask = np.array([len(p) > 0 for p in self.get_positives(radius)])
-                rejected = np.flatnonzero(~mask)
-                if len(rejected):
-                    distances = self._positives_knn.kneighbors(self.queries_utms[rejected], n_neighbors=1)[0][:, 0]
-                    self.filtered_queries = [{'image_path': self.queries_paths[i], 'nearest_database_distance_m': float(distance),
-                                              'filter_threshold_m': radius, 'reason': 'no_positive_within_threshold'}
-                                             for i, distance in zip(rejected, distances)]
-                self.year_split_summary.update(database_after_sampling=len(self.database_paths),
-                                               queries_before_filter=len(self.queries_paths),
-                                               filter_threshold_m=radius, filtered_queries=len(rejected),
-                                               retained_queries=int(mask.sum()))
-                if not mask.any():
-                    raise ValueError(f'All {len(mask)} queries have no database positives within {radius} m')
-                self.queries_paths = [path for path, keep in zip(self.queries_paths, mask) if keep]
-                self.queries_utms = self.queries_utms[mask]
-                self._positives_cache = {}
+                self._filter_queries_by_radius(radius)
+                if self.year_split_summary is not None:
+                    self.year_split_summary.update(self.query_filter_summary)
             self.positives_per_query = self.get_positives(positive_dist_threshold)
 
         self.images_paths = list(self.database_paths) + list(self.queries_paths)
@@ -228,6 +221,30 @@ class TestDataset(data.Dataset):
         if image_size:
             transformations.append(transforms.Resize(size=image_size, antialias=True))
         self.transform = transforms.Compose(transformations)
+
+    def _filter_queries_by_radius(self, radius):
+        if not 0 < radius <= self.positive_dist_threshold:
+            raise ValueError('Filter distance must be positive and no larger than the evaluation radius')
+        positives = self.get_positives(radius)
+        mask = np.array([len(indices) > 0 for indices in positives])
+        if not mask.any():
+            raise ValueError(f'All {len(mask)} queries have no database positives within {radius} m')
+
+        rejected = np.flatnonzero(~mask)
+        if len(rejected):
+            distances, _ = self._positives_knn.kneighbors(self.queries_utms[rejected], n_neighbors=1)
+            self.filtered_queries = [
+                {'image_path': self.queries_paths[index], 'nearest_database_distance_m': float(distance),
+                 'filter_threshold_m': radius, 'reason': 'no_positive_within_threshold'}
+                for index, distance in zip(rejected, distances[:, 0])
+            ]
+            self.queries_paths = [path for path, keep in zip(self.queries_paths, mask) if keep]
+            self.queries_utms = self.queries_utms[mask]
+            self._positives_cache = {radius: positives[mask]}
+
+        self.query_filter_summary = dict(database_after_sampling=len(self.database_paths),
+                                         queries_before_filter=len(mask), filter_threshold_m=radius,
+                                         filtered_queries=len(rejected), retained_queries=len(self.queries_paths))
 
     def __getitem__(self, index):
         image_path = self.images_paths[index]

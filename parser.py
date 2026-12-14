@@ -90,6 +90,11 @@ def parse_arguments():
         "do standard image retrieval given two folders of queries and DB",
     )
     parser.add_argument(
+        "--filter_queries_without_positives",
+        action="store_true",
+        help="exclude queries with no database image within the smallest --positive_dist_threshold",
+    )
+    parser.add_argument(
         "--num_preds_to_save", type=int, default=0, help="set != 0 if you want to save predictions for each query"
     )
     parser.add_argument(
@@ -113,6 +118,8 @@ def parse_arguments():
     args = parser.parse_args()
 
     args.use_labels = not args.no_labels
+    if args.filter_queries_without_positives and not args.use_labels:
+        parser.error("--filter_queries_without_positives requires labelled images")
 
     if args.images_folder is not None:
         if args.database_folder is not None or args.queries_folder is not None:
